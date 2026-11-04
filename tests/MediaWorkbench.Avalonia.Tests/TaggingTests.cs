@@ -259,6 +259,9 @@ public sealed class TaggingTests : IDisposable
     [Fact]
     public void EveryTagHasItsOwnSteadyMattePastel()
     {
+        // Shared brushes must belong to no thread (a plain test may be the first to touch them, off the UI thread).
+        Assert.IsAssignableFrom<IImmutableBrush>(TagColors.Ink);
+        Assert.IsAssignableFrom<IImmutableBrush>(TagColors.Fill.Convert("client A", typeof(IBrush), null, System.Globalization.CultureInfo.InvariantCulture));
         var tags = Enumerable.Range(1, 30).Select(index => $"tag {index}").Append("client A").Append("job 7").ToList();
         var colors = tags.Select(TagColors.Of).ToList();
         Assert.Equal(colors.Count, colors.Distinct().Count());
@@ -441,8 +444,12 @@ public sealed class TaggingTests : IDisposable
         var sunset = map.TranslatePoint(map.ScreenOf("sunset")!.Value, window)!.Value;
         window.MouseDown(sunset, MouseButton.Left);
         window.MouseUp(sunset, MouseButton.Left);
-        window.MouseDown(sunset, MouseButton.Left);
-        window.MouseUp(sunset, MouseButton.Left);
+        // The second press arrives as Windows reports a double-click (click count 2), not left to the timing of two test clicks.
+        var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+        map.RaiseEvent(new PointerPressedEventArgs(map, pointer, window, sunset, 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None, clickCount: 2));
+        map.RaiseEvent(new PointerReleasedEventArgs(map, pointer, window, sunset, 0,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
         Settle(window);
         Assert.Equal(new[] { "sunset" }, model.FilterTags);
         Assert.Equal(new[] { "a2.png", "a3.png" }, model.LibraryView.Select(item => item.Name));

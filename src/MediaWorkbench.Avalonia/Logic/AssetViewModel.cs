@@ -1,5 +1,6 @@
 using Avalonia.Media.Imaging;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MediaWorkbench.Core;
 
@@ -19,9 +20,9 @@ public sealed partial class AssetViewModel(MediaAsset asset, bool favorite) : Ob
     /// <summary>The file type on a thumbnail, as its extension (MP4, JPG, WAV), in the colour of its kind.</summary>
     public string KindBadge => Path.GetExtension(Asset.RelativePath).TrimStart('.').ToUpperInvariant();
     public bool HasKindBadge => KindBadge.Length > 0;
-    private static readonly SolidColorBrush PhotoBrush = Tokens.Brush("PhotoBrush", Color.FromRgb(0xA9, 0x93, 0xFF));
-    private static readonly SolidColorBrush VideoBrush = Tokens.Brush("VideoBrush", Color.FromRgb(0x5F, 0xD0, 0xFF));
-    private static readonly SolidColorBrush AudioBrush = Tokens.Brush("AudioBrush", Color.FromRgb(0x4F, 0xE0, 0xA0));
+    private static readonly IBrush PhotoBrush = Tokens.Brush("PhotoBrush", Color.FromRgb(0xA9, 0x93, 0xFF)).ToImmutable();
+    private static readonly IBrush VideoBrush = Tokens.Brush("VideoBrush", Color.FromRgb(0x5F, 0xD0, 0xFF)).ToImmutable();
+    private static readonly IBrush AudioBrush = Tokens.Brush("AudioBrush", Color.FromRgb(0x4F, 0xE0, 0xA0)).ToImmutable();
     public bool ThumbnailRequested { get; set; }
     /// <summary>Picked in the filmstrip (Ctrl+click), for tagging several files at once.</summary>
     [ObservableProperty] private bool isPicked;

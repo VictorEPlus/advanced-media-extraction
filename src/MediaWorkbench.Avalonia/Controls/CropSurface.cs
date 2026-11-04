@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using MediaWorkbench.Core;
@@ -69,9 +70,9 @@ public sealed class CropSurface : Control
     private readonly IBrush accentBrush = Tokens.Brush("AccentBrush", Color.FromRgb(0x5C, 0xAB, 0xFF));
     private readonly IBrush inkBrush = Tokens.Brush("InkBrush", Color.FromRgb(0xF1, 0xF5, 0xFC));
     private readonly IBrush stageBrush = Tokens.Brush("StageBrush", Color.FromRgb(0x05, 0x0A, 0x16));
-    private static readonly IBrush ShadeBrush = new SolidColorBrush(Color.FromArgb(150, 3, 8, 20));
-    private static readonly IBrush GrabberOutline = new SolidColorBrush(Color.FromArgb(200, 5, 4, 10));
-    private static readonly IBrush ChipBackground = new SolidColorBrush(Color.FromArgb(230, 21, 36, 67));
+    private static readonly IBrush ShadeBrush = new ImmutableSolidColorBrush(Color.FromArgb(150, 3, 8, 20));
+    private static readonly IBrush GrabberOutline = new ImmutableSolidColorBrush(Color.FromArgb(200, 5, 4, 10));
+    private static readonly IBrush ChipBackground = new ImmutableSolidColorBrush(Color.FromArgb(230, 21, 36, 67));
     private Point? dragStart;
     private CropEdge dragEdge;
 

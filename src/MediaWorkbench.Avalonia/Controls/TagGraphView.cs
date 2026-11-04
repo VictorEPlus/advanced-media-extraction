@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 using MediaWorkbench.Core;
 
@@ -34,10 +35,10 @@ public sealed class TagGraphView : Control
         StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
         EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
         GradientStops = { new GradientStop(Color.Parse("#1C1650"), 0), new GradientStop(Color.Parse("#0E1838"), 0.55), new GradientStop(Color.Parse("#061A2C"), 1) }
-    };
+    }.ToImmutable();
     private static readonly IBrush VioletGlow = Glow(Color.Parse("#7C4DFF"), 0x55);
     private static readonly IBrush CyanGlow = Glow(Color.Parse("#00D1FF"), 0x33);
-    private static readonly IBrush LabelShadow = new SolidColorBrush(Color.FromArgb(0xB0, 4, 6, 20));
+    private static readonly IBrush LabelShadow = new ImmutableSolidColorBrush(Color.FromArgb(0xB0, 4, 6, 20));
 
     private sealed class Node(string tag, int files)
     {
@@ -407,5 +408,5 @@ public sealed class TagGraphView : Control
     private static IBrush Glow(Color color, byte alpha) => new RadialGradientBrush
     {
         GradientStops = { new GradientStop(Color.FromArgb(alpha, color.R, color.G, color.B), 0), new GradientStop(Color.FromArgb((byte)(alpha / 3), color.R, color.G, color.B), 0.45), new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1) }
-    };
+    }.ToImmutable();
 }
