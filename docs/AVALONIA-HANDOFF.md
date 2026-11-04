@@ -102,6 +102,22 @@ Asked for by the owner on 3 October 2026; the WPF app does not have them.
 - The thumbnail-size slider uses a compact Fluent size (`SliderHorizontalHeight` 24) so it fits the 30 px header row.
 - Tests: `TaggingTests` (typing, picking, bar, colours, slider, hover on a generated video); `TagTrackingTests` for the store.
 
+## Crashes (4 November 2026)
+
+The owner reported the app closing while saving a video during heavy LLM / ComfyUI work. FFmpeg is not shared: every FFmpeg is
+its own process with CPU x264, and export errors are caught, so the suspects are GPU pressure (window drawing and VLC decoding on
+the graphics card; a driver reset under load) and memory. The app had no crash handler, so nothing was left behind. Now:
+- `Services/CrashLog.cs`: unhandled errors (window thread, background threads, unobserved tasks) go to `crash.log` in the data
+  folder with what the app was busy with (exports, open file) and the app's and computer's free memory. Window-thread errors
+  are handled: logged, shown as a notification, and the app keeps running.
+- `running.txt` exists while the app runs; found at the next start (and its process gone), the window says the last session
+  closed unexpectedly, pointing at crash.log or, with no entry (a native crash), at the graphics card switches.
+- Advanced > Graphics card: "Decode video on the graphics card" (off: VLC `--avcodec-hw=none`) and "Draw the window with the
+  graphics card" (off: `Win32RenderingMode.Software`; also `--software-drawing`). Both default on, saved in settings, used at the
+  next start.
+- To find the real cause on the owner's machine: crash.log, and Windows' own record (Event Viewer > Application, "Application
+  Error" / ".NET Runtime" for MediaWorkbench.Avalonia.exe), which names the faulting module.
+
 ## Known differences / to check
 
 - Styling pass done (owner asked: no orange, blues and dark navy, better contrast, soft round glass). "Night glass":

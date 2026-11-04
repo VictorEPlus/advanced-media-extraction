@@ -894,6 +894,14 @@
                                         <StackPanel Spacing="4"><TextBlock Text="Output folder (typed path, used after Check tools and save)" Classes="hint" /><TextBox Name="ExportDirectoryBox" Text="{Binding ExportDirectory}" ToolTip.Tip="{Binding ExportDirectory}" /></StackPanel>
                                         <Button Name="SaveSettingsButton" HorizontalAlignment="Stretch" Content="Check tools and save" Command="{Binding SaveSettingsCommand}" />
                                     </StackPanel>
+                                    <!-- For when AI tools (ComfyUI, local LLMs) are using the graphics card heavily: keep it out of video and drawing. -->
+                                    <TextBlock Text="GRAPHICS CARD" Classes="eyebrow" Margin="0,10,0,0" />
+                                    <StackPanel Name="GraphicsSettings" Spacing="6">
+                                        <CheckBox Name="GpuVideoDecodingBox" Content="Decode video on the graphics card" IsChecked="{Binding GpuVideoDecoding}" ToolTip.Tip="Off: video is decoded by the processor. Slower to play, but unaffected when another program fills the graphics card's memory." />
+                                        <CheckBox Name="GpuDrawingBox" Content="Draw the window with the graphics card" IsChecked="{Binding GpuDrawing}" ToolTip.Tip="Off: the window is drawn by the processor. Less smooth, but it survives the graphics driver being reset under heavy load." />
+                                        <TextBlock Classes="hint" Text="If the app closes while AI tools are using the graphics card, turn these off. Both take effect at the next start." />
+                                        <Button Name="OpenCrashLogButton" HorizontalAlignment="Stretch" Content="Open crash log" Command="{Binding OpenCrashLogCommand}" IsVisible="{Binding HasCrashLog}" ToolTip.Tip="What went wrong the times the app hit an error it did not expect, what it was doing and how much memory was left" />
+                                    </StackPanel>
                                     <TextBlock Text="COLLECTION FILES" Classes="eyebrow" Margin="0,10,0,0" />
                                     <Grid ColumnDefinitions="*,6,*">
                                         <Button HorizontalAlignment="Stretch" Content="Load JSON" Command="{Binding LoadCollectionJsonCommand}" ToolTip.Tip="Add a collection from a JSON file" />

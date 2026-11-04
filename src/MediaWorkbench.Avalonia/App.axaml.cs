@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using Microsoft.Data.Sqlite;
 
 namespace MediaWorkbench.Avalonia;
@@ -12,23 +13,43 @@ public sealed class App : Application
     public static string DefaultDataDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MediaWorkbench.Avalonia");
 
+    /// <summary>The data folder: the one after --data-dir, or the usual one.</summary>
+    public static string DataDirectoryFrom(string[] args)
+    {
+        var at = Array.IndexOf(args, "--data-dir");
+        return at >= 0 && at + 1 < args.Length ? Path.GetFullPath(args[at + 1]) : DefaultDataDirectory;
+    }
+
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var args = desktop.Args ?? [];
-            var at = Array.IndexOf(args, "--data-dir");
-            var dataDirectory = at >= 0 && at + 1 < args.Length ? Path.GetFullPath(args[at + 1]) : DefaultDataDirectory;
+            var dataDirectory = DataDirectoryFrom(args);
             try
             {
-                if (at < 0) ImportClassicData(dataDirectory);
+                if (!args.Contains("--data-dir")) ImportClassicData(dataDirectory);
+                CrashLog.DataDirectory = dataDirectory;
+                var crashedSessionStart = CrashLog.BeginSession(dataDirectory);
                 var viewModel = new MainViewModel(dataDirectory);
+                CrashLog.Activity = () => viewModel.BusyDescription;
+                // A failure on the window's own thread is written down and shown, and the app keeps going instead of closing.
+                Dispatcher.UIThread.UnhandledException += (_, error) =>
+                {
+                    CrashLog.Write("Unhandled error in the window", error.Exception, fatal: false);
+                    error.Handled = true;
+                    viewModel.ReportUnexpectedError(error.Exception);
+                };
                 var window = new MainWindow(viewModel);
                 desktop.MainWindow = window;
                 desktop.ShutdownRequested += (_, _) => viewModel.Dispose();
+                desktop.Exit += (_, _) => CrashLog.EndSession(dataDirectory);
                 window.Opened += async (_, _) =>
                 {
                     await viewModel.InitializeAsync();
+                    // The last session ended without closing: say so, and whether it left an entry in crash.log.
+                    if (crashedSessionStart is { } started)
+                        viewModel.ReportPreviousCrash(logged: CrashLog.LastWritten(dataDirectory) is { } written && written >= started.LocalDateTime);
                     // --open <file> selects that file once the workspace is up; --play also plays it (for checking by hand).
                     var open = Array.IndexOf(args, "--open") is var index and >= 0 && index + 1 < args.Length ? args[index + 1] : null;
                     if (open is not null) await viewModel.OpenPathAsync(open);

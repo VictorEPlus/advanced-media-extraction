@@ -40,6 +40,10 @@ public sealed record AppSettings
     /// <summary>The window's normal position and size (left, top, width, height), and whether it was maximized.</summary>
     public double[] WindowBounds { get; init; } = [];
     public bool WindowMaximized { get; init; }
+    /// <summary>Let VLC decode video on the graphics card. Off: decoded by the processor (try it when AI tools are using the GPU).</summary>
+    public bool GpuVideoDecoding { get; init; } = true;
+    /// <summary>Draw the window with the graphics card. Off: drawn by the processor. Takes effect at the next start.</summary>
+    public bool GpuDrawing { get; init; } = true;
 
     /// <summary>Returns settings with <paramref name="root"/> moved to the front of the recent list, bounded and de-duplicated.</summary>
     public AppSettings WithRecentLibrary(string root)
@@ -58,7 +62,8 @@ public sealed record AppSettings
         && WorkspaceRoots.SequenceEqual(other.WorkspaceRoots, StringComparer.Ordinal) && WorkspaceTabs.SequenceEqual(other.WorkspaceTabs, StringComparer.Ordinal) && SelectedTab == other.SelectedTab
         && WorkspaceNames.Count == other.WorkspaceNames.Count && WorkspaceNames.All(pair => other.WorkspaceNames.TryGetValue(pair.Key, out var name) && name == pair.Value)
         && OpenFolders.SequenceEqual(other.OpenFolders, StringComparer.Ordinal) && SelectedFile == other.SelectedFile && MainTab == other.MainTab && InspectorTab == other.InspectorTab
-        && WindowBounds.SequenceEqual(other.WindowBounds) && WindowMaximized == other.WindowMaximized;
+        && WindowBounds.SequenceEqual(other.WindowBounds) && WindowMaximized == other.WindowMaximized
+        && GpuVideoDecoding == other.GpuVideoDecoding && GpuDrawing == other.GpuDrawing;
 
     public override int GetHashCode() => HashCode.Combine(ExportDirectory, FfmpegDirectory, LastLibrary, CacheMegabytes, SortMethod, ThumbnailHeight,
         HashCode.Combine(ShowSources, ShowInspector, TourOffered, FollowFilmstrip, WorkspaceRoots.Length, WorkspaceTabs.Length, SelectedTab), RecentLibraries.Length);

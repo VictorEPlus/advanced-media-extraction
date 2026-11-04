@@ -153,6 +153,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         exportDirectory = settings.ExportDirectory;
         ffmpegDirectory = settings.FfmpegDirectory;
         cacheMegabytes = settings.CacheMegabytes;
+        gpuVideoDecoding = settings.GpuVideoDecoding;
+        gpuDrawing = settings.GpuDrawing;
         libraryRoot = settings.LastLibrary;
         engine = CreateEngine();
         LibraryView = new AssetView(Assets, FilterAsset);
@@ -161,7 +163,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         InitializeOrganization();
         LibVLCSharp.Shared.Core.Initialize();
         // No text of VLC's own over the picture: not the file name when playback starts, and not the path of a snapshot.
-        libVlc = new LibVLC("--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--quiet");
+        libVlc = new LibVLC(VlcOptions());
         Player = new MediaPlayer(libVlc);
         live = new LiveVideo();
         live.Attach(Player);
