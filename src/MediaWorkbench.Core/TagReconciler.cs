@@ -18,6 +18,7 @@ public static class TagReconciler
     {
         exists ??= File.Exists;
         var files = store.ReadFiles(includeDetached: true);
+        if (files.Count == 0) return new Result(0, 0, ReconcileFolders(store, root, cancellationToken));
         var orphans = new HashSet<TaggedFile>();
         var replaced = new List<TaggedFile>();
         var taggedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -32,7 +33,7 @@ public static class TagReconciler
             }
             else taggedPaths.Add(file.Path);
         }
-        if (replaced.Count > 0) store.Detach(replaced);
+        var moves = new List<(long Id, MediaAsset Asset, string Identity)>();
         var untagged = scanned.Where(asset => !taggedPaths.Contains(asset.FullPath)).ToList();
         var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var moved = 0;
@@ -49,23 +50,26 @@ public static class TagReconciler
                 FileIdentity.Read(candidate.FullPath) is not { } id) continue;
             var match = wanted[(candidate.Length, candidate.ModifiedTicks, id)].FirstOrDefault(orphans.Contains);
             if (match is null) continue;
-            store.MoveFile(match.Id, candidate.FullPath);
+            moves.Add((match.Id, candidate, id));
             claimed.Add(candidate.FullPath);
             orphans.Remove(match);
             moved++;
         }
 
+        if (replaced.Count + moves.Count > 0) store.ApplyIdentityChanges(replaced, moves);
+
         // Same content: a move to another drive (the original is gone) or a copy (it is still there).
-        var bySize = files.Where(file => file.Fingerprint is not null).GroupBy(file => file.Size).ToDictionary(group => group.Key, group => group.ToList());
+        var byContent = files.Where(file => file.Fingerprint is not null).ToLookup(file => (file.Size, file.Fingerprint));
+        var sizes = byContent.Select(group => group.Key.Size).ToHashSet();
         foreach (var candidate in untagged)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (claimed.Contains(candidate.FullPath) || !bySize.TryGetValue(candidate.Length, out var sameSize))
+            if (claimed.Contains(candidate.FullPath) || !sizes.Contains(candidate.Length))
                 continue;
             var fingerprint = FingerprintOf(store, candidate, cancellationToken);
             if (fingerprint is null)
                 continue;
-            var matches = sameSize.Where(file => file.Fingerprint == fingerprint).ToList();
+            var matches = byContent[(candidate.Length, fingerprint)].ToList();
             if (matches.Count == 0)
                 continue;
             if (matches.FirstOrDefault(orphans.Contains) is { } gone)

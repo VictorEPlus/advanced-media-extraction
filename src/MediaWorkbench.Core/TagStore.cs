@@ -178,7 +178,8 @@ public sealed class TagStore
     // A non-path key preserves the original record for a later scan without tagging its replacement.
     internal static bool IsDetached(string key) => key.StartsWith("detached:", StringComparison.Ordinal);
 
-    internal void Detach(IEnumerable<TaggedFile> replaced)
+    internal void ApplyIdentityChanges(IEnumerable<TaggedFile> replaced,
+        IEnumerable<(long Id, MediaAsset Asset, string Identity)> moves)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
@@ -188,6 +189,9 @@ public sealed class TagStore
                 ("$id", file.Id), ("$path", file.Path));
             Execute(connection, transaction, "DELETE FROM fingerprints WHERE path=$path;", ("$path", file.Path));
         }
+        foreach (var (id, asset, identity) in moves)
+            Execute(connection, transaction, "UPDATE OR IGNORE tagged_files SET path=$path, identity=$identity, size=$size, modified=$modified WHERE id=$id;",
+                ("$id", id), ("$path", asset.FullPath), ("$identity", identity), ("$size", asset.Length), ("$modified", asset.ModifiedTicks));
         transaction.Commit();
     }
 
