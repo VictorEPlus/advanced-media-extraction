@@ -20,8 +20,14 @@ internal sealed class FrameMemoryCache
     public int Generation { get; private set; }
     public int Count { get { lock (gate) return items.Count; } }
 
-    /// <summary>How many frames of this size fit in the budget; used to size the read-ahead.</summary>
-    public static int CapacityFor(BitmapSource image) => (int)Math.Clamp(ByteBudget / Math.Max(1, (long)image.PixelWidth * image.PixelHeight * 4), 4, MaximumEntries);
+    // Reserve one full entry for the displayed frame. Include its PNG in the estimate.
+    internal static int SlotsFor(long entryBytes) =>
+        (int)Math.Clamp(ByteBudget / Math.Max(1, entryBytes) - 1, 0, MaximumEntries - 1);
+
+    public int PrefetchSlots(int index)
+    {
+        lock (gate) return items.TryGetValue(index, out var item) ? SlotsFor(item.Size) : 0;
+    }
 
     public bool Contains(int index) { lock (gate) return items.ContainsKey(index); }
 
