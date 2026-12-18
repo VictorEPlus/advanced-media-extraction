@@ -21,6 +21,8 @@ public sealed class FolderTreeTests
         ], "library");
 
         Assert.Equal("library", root.Name);
+        Assert.Equal("cover.png", root.FirstCover?.Name);
+        Assert.Equal("a.mp4", root.LastCover?.Name);
         Assert.Equal(6, root.Total);
         Assert.Equal(1, root.DirectTotal);
         Assert.Equal(4, root.FolderCount);

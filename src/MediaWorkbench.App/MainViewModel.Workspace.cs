@@ -69,6 +69,8 @@ public sealed partial class MainViewModel
             }
             return open;
         }
+        if (WorkspaceFolders.Count(folder => !folder.IsVirtual) >= AppSettings.WorkspaceRootLimit)
+            throw new InvalidOperationException($"Close a folder before adding another. The workspace holds {AppSettings.WorkspaceRootLimit} folders.");
         var added = new WorkspaceFolder(path, Workspace.Label(path, WorkspaceFolders.Select(folder => folder.Label)));
         if (settings.WorkspaceNames.FirstOrDefault(pair => string.Equals(pair.Key, path, StringComparison.OrdinalIgnoreCase)).Value is { Length: > 0 } name)
             added.DisplayName = name;
@@ -216,16 +218,23 @@ public sealed partial class MainViewModel
                     catalog.Prune(root, scanned.Select(asset => asset.RelativePath).ToList());
                     return difference;
                 }, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
                 if (added.Count + changed.Count + removed.Count > 0)
                 {
                     var gone = new HashSet<string>(removed.Concat(changed.Select(asset => asset.RelativePath)), StringComparer.OrdinalIgnoreCase);
-                    var favorites = changed.Count > 0 ? catalog.GetFavorites(root) : [];
+                    var favorites = added.Count + changed.Count > 0 ? catalog.GetFavorites(root) : [];
+                    var previous = SelectedAsset?.Owner == folder && gone.Contains(SelectedAsset.Asset.RelativePath)
+                        ? SelectedAsset.Asset.RelativePath : null;
                     Assets.RemoveWhere(item => item.Owner == folder && gone.Contains(item.Asset.RelativePath));
                     Assets.AddRange(added.Concat(changed).Where(asset => !ClaimedElsewhere(folder, asset)).Select(asset => CreateItem(folder, asset, favorites.Contains(asset.RelativePath))));
+                    if (previous is not null)
+                        SelectedAsset = Assets.FirstOrDefault(item => item.Owner == folder &&
+                            item.Asset.RelativePath.Equals(previous, StringComparison.OrdinalIgnoreCase));
                     AfterAssetsChanged();
                     Status = $"{folder.Label}: {added.Count:N0} new, {changed.Count:N0} changed, {removed.Count:N0} gone.";
                 }
             }
+            cancellation.Token.ThrowIfCancellationRequested();
             settings = settings.WithRecentLibrary(root);
             Guard(() => settingsStore.Save(WithBrowsingPreferences(settings)));
             RefreshRecentLibraries();
@@ -349,43 +358,70 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>Shows a collection or a tag search as one more entry in the workspace, beside the folders rather than instead of them.</summary>
-    private async Task ShowVirtualFolderAsync(string label, string[] paths, string? collectionPath)
+    private Task ShowVirtualFolderAsync(string label, string[] paths, string? collectionPath)
     {
-        if (WorkspaceFolders.FirstOrDefault(folder => folder.IsVirtual && folder.Label.Equals(label, StringComparison.OrdinalIgnoreCase)) is { } previous)
-            CloseFolder(previous, save: false);
-        var folder = new WorkspaceFolder("", Workspace.Label(label, WorkspaceFolders.Select(item => item.Label)), collectionPath, isVirtual: true);
-        WorkspaceFolders.Add(folder);
-        hasSource = true;
+        var folder = WorkspaceFolders.FirstOrDefault(item => item.IsVirtual &&
+            (collectionPath is null ? item.CollectionPath is null && item.Label.Equals(label, StringComparison.OrdinalIgnoreCase)
+                : item.CollectionPath == collectionPath));
+        if (folder is null)
+        {
+            folder = new WorkspaceFolder("", Workspace.Label(label, WorkspaceFolders.Select(item => item.Label)), collectionPath, isVirtual: true);
+            WorkspaceFolders.Add(folder);
+            hasSource = true;
+        }
+        return LoadVirtualFolderAsync(folder, paths, show: true);
+    }
+
+    private Task RefreshCollectionAsync(string file, StagingCollection collection) =>
+        Task.WhenAll(WorkspaceFolders.Where(folder => folder.CollectionPath == file)
+            .Select(folder => LoadVirtualFolderAsync(folder, collection.Paths, show: false)));
+
+    private async Task LoadVirtualFolderAsync(WorkspaceFolder folder, string[] paths, bool show)
+    {
+        folder.Scan?.Cancel();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        folder.Scan = request;
         folder.IsScanning = true;
         var missing = 0;
         try
         {
-            var found = await Task.Run(() =>
+            var (found, favorites) = await Task.Run(() =>
             {
                 var list = new List<MediaAsset>();
                 foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
                 {
+                    request.Token.ThrowIfCancellationRequested();
                     MediaAsset? asset = null;
                     try { asset = LibraryScanner.ReadFile(path); }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
                     if (asset is null) missing++;
                     else list.Add(asset);
                 }
-                catalog.Index(list);
-                return list;
-            }, lifetime.Token);
-            var favorites = catalog.GetFavoritePaths();
+                catalog.Index(list, request.Token);
+                return (list, catalog.GetFavoritePaths());
+            }, request.Token);
+            if (request.IsCancellationRequested || folder.Scan != request || !WorkspaceFolders.Contains(folder)) return;
+            var selected = SelectedAsset?.Owner == folder ? SelectedAsset.Asset.FullPath : null;
+            Assets.RemoveWhere(item => item.Owner == folder);
             Assets.AddRange(found.Select(asset => CreateItem(folder, asset, favorites.Contains(asset.FullPath))));
+            if (selected is not null)
+                SelectedAsset = Assets.FirstOrDefault(item => item.Owner == folder && item.Asset.FullPath.Equals(selected, StringComparison.OrdinalIgnoreCase));
             folder.State = $"{found.Count:N0} files" + (missing > 0 ? $", {missing:N0} missing" : "");
             if (missing > 0)
                 Notify(NotificationKind.Info, $"{missing:N0} referenced files are missing or unsupported. Their references were kept.");
+            AfterAssetsChanged();
+            if (show) ShowFolder(folder.Label);
         }
         catch (OperationCanceledException) { }
+        catch (Exception exception) { ReportError(exception); }
         finally
         {
-            folder.IsScanning = false;
-            AfterAssetsChanged();
-            ShowFolder(folder.Label);
+            if (folder.Scan == request)
+            {
+                folder.Scan = null;
+                folder.IsScanning = false;
+                UpdateScanning();
+            }
         }
     }
 
@@ -537,7 +573,8 @@ public sealed partial class MainViewModel
         if (disposed) return;
         settings = settings with
         {
-            WorkspaceRoots = WorkspaceFolders.Where(folder => !folder.IsVirtual).Select(folder => folder.Path).Take(AppSettings.WorkspaceRootLimit).ToArray(),
+            LastLibrary = WorkspaceFolders.Any(folder => !folder.IsVirtual) ? settings.LastLibrary : "",
+            WorkspaceRoots = WorkspaceFolders.Where(folder => !folder.IsVirtual).Select(folder => folder.Path).ToArray(),
             WorkspaceTabs = Tabs.Select(tab => tab.Path).Take(AppSettings.WorkspaceTabLimit).ToArray(),
             SelectedTab = SelectedTab is null ? 0 : Math.Max(0, Tabs.IndexOf(SelectedTab)),
             WorkspaceNames = SavedNames()

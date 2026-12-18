@@ -233,6 +233,22 @@ internal static partial class DesktopSmokeTest
             watch.CancelAfter(TimeSpan.FromSeconds(15));
             await WaitUntilAsync(() => model.Assets.Count(item => item.Owner == archiveFolder) == 11, watch.Token);
         }
+        var arrival = model.Assets.Single(item => item.Name == "new arrival.png");
+        model.SelectedAsset = arrival;
+        File.WriteAllBytes(arrival.Asset.FullPath, [1, 2, 3, 4]);
+        model.RescanCommand.Execute(null);
+        await WaitUntilAsync(() => !archiveFolder.IsScanning, token);
+        Require(model.SelectedAsset?.Asset.Length == 4 && model.SelectedAsset != arrival, "A changed selection must reload.");
+        model.ToggleFavoriteCommand.Execute(null);
+        var path = arrival.Asset.FullPath;
+        File.Delete(path);
+        model.RescanCommand.Execute(null);
+        await WaitUntilAsync(() => !archiveFolder.IsScanning, token);
+        Require(model.SelectedAsset is null, "A deleted selection must close.");
+        File.WriteAllBytes(path, [5, 6, 7]);
+        model.RescanCommand.Execute(null);
+        await WaitUntilAsync(() => !archiveFolder.IsScanning, token);
+        Require(model.Assets.Single(item => item.Asset.FullPath == path).IsFavorite, "A returning favorite must be starred on an additions-only scan.");
         var saved = new SettingsStore(Path.Combine(dataDirectory, "settings.json")).Load();
         Require(saved.WorkspaceRoots.Length == 2 && saved.WorkspaceTabs.Length == 2, "The workspace folders and tabs should be saved for next time.");
 
@@ -261,6 +277,20 @@ internal static partial class DesktopSmokeTest
         Render(window, Path.Combine(dataDirectory, "tour.png"));
         window.EndTour();
         Require(!window.IsTourActive && window.TourLayer.Visibility == Visibility.Collapsed && model.IsLibraryTab, "Ending the tour should remove the overlay and restore the previous view.");
+
+        foreach (var row in model.FolderRows.Where(row => row.IsWorkspaceFolder).ToList())
+            model.RemoveWorkspaceFolderCommand.Execute(row);
+        var empty = new SettingsStore(Path.Combine(dataDirectory, "settings.json")).Load();
+        Require(empty.WorkspaceRoots.Length == 0 && empty.LastLibrary.Length == 0, "An empty workspace must stay empty after restart.");
+        for (var i = 0; i < AppSettings.WorkspaceRootLimit; i++)
+            model.WorkspaceFolders.Add(new WorkspaceFolder(Path.Combine(dataDirectory, $"root{i}"), $"root{i}"));
+        try
+        {
+            await model.AddFolderAsync(archive);
+            throw new InvalidDataException("A folder beyond the persisted limit was accepted.");
+        }
+        catch (InvalidOperationException exception) when (exception.Message.Contains("Close a folder", StringComparison.Ordinal)) { }
+        finally { model.WorkspaceFolders.Clear(); }
     }
 
     private static async Task WaitUntilAsync(Func<bool> ready, CancellationToken cancellationToken)
