@@ -26,28 +26,55 @@ public sealed class CatalogStore
             );
             """;
         command.ExecuteNonQuery();
+        // Upgrade old catalogs atomically and merge favorites across overlapping roots once.
+        using var migration = connection.BeginTransaction();
+        command.Transaction = migration;
+        command.CommandText = "SELECT count(*) FROM pragma_table_info('assets') WHERE name='path_key';";
+        if ((long)command.ExecuteScalar()! == 0)
+        {
+            connection.CreateFunction<string, string, string>("path_key", (root, relative) => Key(Path.Combine(root, relative)));
+            command.CommandText = """
+                ALTER TABLE assets ADD COLUMN path_key TEXT;
+                UPDATE assets SET path_key=path_key(root,relative_path);
+                CREATE INDEX ix_assets_path ON assets(path_key);
+                UPDATE assets SET favorite=1 WHERE path_key IN (SELECT path_key FROM assets WHERE favorite=1);
+                """;
+            command.ExecuteNonQuery();
+        }
+        migration.Commit();
     }
+
+    private static string Key(string path) => Path.GetFullPath(path).ToUpperInvariant();
 
     public void Index(IEnumerable<MediaAsset> assets, CancellationToken cancellationToken = default)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO assets(root, relative_path, kind, size, modified, path_key, favorite)
+            VALUES($root, $path, $kind, $size, $modified, $key,
+                   EXISTS(SELECT 1 FROM assets WHERE path_key=$key AND favorite=1))
+            ON CONFLICT(root, relative_path) DO UPDATE SET
+                kind=excluded.kind, size=excluded.size, modified=excluded.modified, path_key=excluded.path_key;
+            """;
+        var root = command.Parameters.Add("$root", SqliteType.Text);
+        var path = command.Parameters.Add("$path", SqliteType.Text);
+        var kind = command.Parameters.Add("$kind", SqliteType.Text);
+        var size = command.Parameters.Add("$size", SqliteType.Integer);
+        var modified = command.Parameters.Add("$modified", SqliteType.Integer);
+        var key = command.Parameters.Add("$key", SqliteType.Text);
+        command.Prepare();
         foreach (var asset in assets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                INSERT INTO assets(root, relative_path, kind, size, modified)
-                VALUES($root, $path, $kind, $size, $modified)
-                ON CONFLICT(root, relative_path) DO UPDATE SET
-                    kind=excluded.kind, size=excluded.size, modified=excluded.modified;
-                """;
-            command.Parameters.AddWithValue("$root", NormalizeRoot(asset.Root));
-            command.Parameters.AddWithValue("$path", asset.RelativePath);
-            command.Parameters.AddWithValue("$kind", asset.Kind.ToString());
-            command.Parameters.AddWithValue("$size", asset.Length);
-            command.Parameters.AddWithValue("$modified", asset.ModifiedTicks);
+            root.Value = NormalizeRoot(asset.Root);
+            path.Value = asset.RelativePath;
+            kind.Value = asset.Kind.ToString();
+            size.Value = asset.Length;
+            modified.Value = asset.ModifiedTicks;
+            key.Value = Key(asset.FullPath);
             command.ExecuteNonQuery();
         }
         transaction.Commit();
@@ -147,10 +174,9 @@ public sealed class CatalogStore
         Index([asset]);
         using var connection = Open();
         using var command = connection.CreateCommand();
-        connection.CreateFunction<string, string, string>("full_path", (root, relative) => Path.GetFullPath(Path.Combine(root, relative)));
-        command.CommandText = "UPDATE assets SET favorite=$favorite WHERE full_path(root,relative_path)=$full COLLATE NOCASE;";
+        command.CommandText = "UPDATE assets SET favorite=$favorite WHERE path_key=$full;";
         command.Parameters.AddWithValue("$favorite", favorite ? 1 : 0);
-        command.Parameters.AddWithValue("$full", Path.GetFullPath(asset.FullPath));
+        command.Parameters.AddWithValue("$full", Key(asset.FullPath));
         command.ExecuteNonQuery();
     }
 
@@ -173,10 +199,10 @@ public sealed class CatalogStore
         {
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.CommandText = "UPDATE assets SET favorite=1 WHERE root=$root AND relative_path=$path;";
+            command.CommandText = "UPDATE assets SET favorite=1 WHERE path_key=(SELECT path_key FROM assets WHERE root=$root AND relative_path=$path);";
             command.Parameters.AddWithValue("$root", root);
             command.Parameters.AddWithValue("$path", path);
-            imported += command.ExecuteNonQuery();
+            if (command.ExecuteNonQuery() > 0) imported++;
         }
         transaction.Commit();
         return imported;

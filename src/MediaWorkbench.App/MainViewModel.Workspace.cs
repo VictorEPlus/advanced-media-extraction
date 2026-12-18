@@ -219,7 +219,7 @@ public sealed partial class MainViewModel
                 if (added.Count + changed.Count + removed.Count > 0)
                 {
                     var gone = new HashSet<string>(removed.Concat(changed.Select(asset => asset.RelativePath)), StringComparer.OrdinalIgnoreCase);
-                    var favorites = changed.Count > 0 ? catalog.GetFavorites(root) : [];
+                    var favorites = added.Count + changed.Count > 0 ? catalog.GetFavorites(root) : [];
                     Assets.RemoveWhere(item => item.Owner == folder && gone.Contains(item.Asset.RelativePath));
                     Assets.AddRange(added.Concat(changed).Where(asset => !ClaimedElsewhere(folder, asset)).Select(asset => CreateItem(folder, asset, favorites.Contains(asset.RelativePath))));
                     AfterAssetsChanged();
