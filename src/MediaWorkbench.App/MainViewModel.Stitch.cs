@@ -8,23 +8,71 @@ using MediaWorkbench.Core;
 
 namespace MediaWorkbench.App;
 
-/// <summary>One picture waiting to be combined: the pixels themselves, plus where they came from.</summary>
-public sealed partial class StitchEntry(string name, string source, BitmapSource picture) : ObservableObject
+/// <summary>A small preview and a lossless snapshot shared by the editor and queued exports.</summary>
+public sealed class StitchEntry
 {
-    public string Name { get; } = name;
-    public string Source { get; } = source;
-    public BitmapSource Picture { get; } = picture;
-    public StitchItem Item => new(Picture.PixelWidth, Picture.PixelHeight);
-    public string SizeText => $"{Picture.PixelWidth:N0} × {Picture.PixelHeight:N0}";
+    private readonly FileStream snapshot;
+    private int owners = 1;
+    public string Name { get; }
+    public string Source { get; }
+    public BitmapSource Picture { get; }
+    public StitchItem Item { get; }
+    public string SizeText => $"{Item.Width:N0} × {Item.Height:N0}";
     public string ToolTipText => $"{Source}\n{SizeText}";
+
+    internal StitchEntry(string name, string source, string directory, BitmapSource? shown, byte[]? png)
+    {
+        Name = name;
+        Source = source;
+        Directory.CreateDirectory(directory);
+        snapshot = new FileStream(Path.Combine(directory, $"{Guid.NewGuid():N}.stitch"), FileMode.CreateNew,
+            FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.DeleteOnClose);
+        try
+        {
+            if (png is not null) snapshot.Write(png);
+            else
+            {
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(shown!));
+                encoder.Save(snapshot);
+            }
+            snapshot.Position = 0;
+            var frame = BitmapDecoder.Create(snapshot, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+            Item = new StitchItem(frame.PixelWidth, frame.PixelHeight);
+            Picture = Decode(768);
+        }
+        catch { snapshot.Dispose(); throw; }
+    }
+
+    internal BitmapSource Decode(int edge)
+    {
+        snapshot.Position = 0;
+        var image = new BitmapImage();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        if (Math.Max(Item.Width, Item.Height) > edge)
+        {
+            if (Item.Width >= Item.Height) image.DecodePixelWidth = edge;
+            else image.DecodePixelHeight = edge;
+        }
+        image.StreamSource = snapshot;
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+
+    // Owners change on the dispatcher. The serial export gate allows only one decoder at a time.
+    internal void Retain() => owners++;
+    internal void Release() { if (--owners == 0) snapshot.Dispose(); }
 }
 
-// Stitch: a few pictures combined into one. The pictures are held as decoded pixels, so what is added stays as it was even
-// if the file is moved or the preview goes elsewhere, and the preview on screen is the export drawn smaller.
 public sealed partial class MainViewModel
 {
-    /// <summary>Enough for contact sheets and comparisons without holding an unreasonable number of full-size pictures in memory.</summary>
+    /// <summary>Includes pending additions, which reserve slots in request order.</summary>
     public const int StitchLimit = 40;
+    private Task stitchTail = Task.CompletedTask;
+    private int pendingStitches;
+    private int stitchGeneration;
 
     public ObservableCollection<StitchEntry> StitchItems { get; } = [];
     public string[] StitchArrangements { get; } = ["Side by side", "Stacked", "Grid"];
@@ -107,24 +155,39 @@ public sealed partial class MainViewModel
             Notify(NotificationKind.Info, $"{item.Name} is sound, so there is nothing to stitch.");
             return;
         }
-        if (StitchItems.Count >= StitchLimit)
+        if (StitchItems.Count + pendingStitches >= StitchLimit)
         {
             Notify(NotificationKind.Info, $"The stitch already holds {StitchLimit} pictures. Remove one first.");
             return;
         }
+        var shown = item == loadedAsset && !ShowPlayback ? PreviewImage as BitmapSource : null;
+        var png = shown is null ? null : displayedFrameBytes;
+        var name = shown is not null && IsVideo && DisplayedFrame >= 0 ? $"{item.Name} frame {DisplayedFrame:N0}" : item.Name;
+        var previous = stitchTail;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        stitchTail = done.Task;
+        var generation = stitchGeneration;
+        pendingStitches++;
         try
         {
-            var picture = item == loadedAsset && PreviewImage is BitmapSource shown && !ShowPlayback
-                ? shown
-                : DecodeImage(await engine.GetFrameAsync(item.Asset, 0, lifetime.Token));
-            var name = item == loadedAsset && IsVideo && DisplayedFrame >= 0 ? $"{item.Name} frame {DisplayedFrame:N0}" : item.Name;
-            StitchItems.Add(new StitchEntry(name, item.Asset.FullPath, picture));
-            SelectedStitchItem = StitchItems[^1];
+            await previous;
+            if (generation != stitchGeneration || disposed) return;
+            if (shown is null) png = await engine.GetFrameAsync(item.Asset, 0, lifetime.Token);
+            var entry = await Task.Run(() => new StitchEntry(name, item.Asset.FullPath,
+                Path.Combine(dataDirectory, "cache"), shown, png), lifetime.Token);
+            if (generation != stitchGeneration || disposed) { entry.Release(); return; }
+            StitchItems.Add(entry);
+            SelectedStitchItem = entry;
             RefreshStitch();
             Status = $"Added {name} to the stitch. {StitchCountLabel}.";
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { ReportError(exception); }
+        finally
+        {
+            if (generation == stitchGeneration) pendingStitches--;
+            done.SetResult();
+        }
     }
 
     [RelayCommand]
@@ -137,6 +200,7 @@ public sealed partial class MainViewModel
         if (at < 0)
             return;
         StitchItems.RemoveAt(at);
+        entry.Release();
         SelectedStitchItem = StitchItems.Count == 0 ? null : StitchItems[Math.Min(at, StitchItems.Count - 1)];
         RefreshStitch();
     }
@@ -158,6 +222,9 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void ClearStitch()
     {
+        stitchGeneration++;
+        pendingStitches = 0;
+        foreach (var entry in StitchItems) entry.Release();
         StitchItems.Clear();
         SelectedStitchItem = null;
         RefreshStitch();
@@ -174,17 +241,15 @@ public sealed partial class MainViewModel
         var extension = StitchAsJpeg ? ".jpg" : ".png";
         var asJpeg = StitchAsJpeg;
         var directory = settings.ExportDirectory;
-        // Drawn here, at full size, on the thread that owns the pictures; the result is frozen, so only the encoding and the
-        // writing are left to do away from the interface.
-        var combined = StitchRenderer.Render(plan, StitchItems.Select(entry => (BitmapSource?)entry.Picture).ToList(), Backdrop)
-            ?? throw new InvalidOperationException("The combined picture came out empty.");
-        QueueExport($"Stitch of {StitchItems.Count:N0} pictures", (_, token) => Task.Run(() =>
+        var entries = StitchItems.ToArray();
+        var background = Backdrop;
+        foreach (var entry in entries) entry.Retain();
+        void Release() { foreach (var entry in entries) entry.Release(); }
+        try
         {
-            var bytes = StitchRenderer.Encode(combined, asJpeg);
-            using var output = OutputReservation.Create(directory, stem, extension);
-            File.WriteAllBytes(output.Path, bytes);
-            output.Complete();
-            return output.Path;
-        }, token));
+            QueueExport($"Stitch of {entries.Length} pictures", (_, token) =>
+                StitchRenderer.ExportAsync(plan, entries, background, asJpeg, directory, stem, extension, token), Release);
+        }
+        catch { Release(); throw; }
     });
 }

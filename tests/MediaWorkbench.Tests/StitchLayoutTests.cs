@@ -89,6 +89,15 @@ public class StitchLayoutTests
     }
 
     [Fact]
+    public void LargeSquarePlansRespectTheDecodedPixelBudget()
+    {
+        var plan = StitchLayout.Compute(Enumerable.Repeat(new StitchItem(10000, 10000), 4).ToArray(),
+            StitchDirection.Grid, 0, 2, false);
+        Assert.Equal(StitchLayout.MaximumPixels, (long)plan.Width * plan.Height);
+        Assert.Equal(4, plan.Placements.Count);
+    }
+
+    [Fact]
     public void SillyGapsAndColumnCountsAreBroughtBackIntoRange()
     {
         var plan = StitchLayout.Compute([Square, Square], StitchDirection.Grid, -50, 99, matchSizes: true);

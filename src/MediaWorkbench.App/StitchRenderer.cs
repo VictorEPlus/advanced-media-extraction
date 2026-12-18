@@ -37,14 +37,46 @@ internal static class StitchRenderer
     }
 
     /// <summary>The scale a preview is drawn at: never enlarged, and never wider than the preview area.</summary>
-    public static double PreviewScale(StitchPlan plan) => plan.IsEmpty ? 1 : Math.Min(1, PreviewWidth / (double)plan.Width);
+    public static double PreviewScale(StitchPlan plan) => plan.IsEmpty ? 1 : Math.Min(1, PreviewWidth / (double)Math.Max(plan.Width, plan.Height));
 
-    public static byte[] Encode(BitmapSource picture, bool asJpeg)
+    // A separate STA owns all WPF rendering. Draw one source at a time, then encode directly to disk.
+    public static Task<string> ExportAsync(StitchPlan plan, StitchEntry[] entries, Color background,
+        bool asJpeg, string directory, string stem, string extension, CancellationToken token)
     {
-        BitmapEncoder encoder = asJpeg ? new JpegBitmapEncoder { QualityLevel = 92 } : new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(picture));
-        using var stream = new MemoryStream();
-        encoder.Save(stream);
-        return stream.ToArray();
+        var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                var target = new RenderTargetBitmap(plan.Width, plan.Height, 96, 96, PixelFormats.Pbgra32);
+                var backdrop = new DrawingVisual();
+                using (var context = backdrop.RenderOpen())
+                    context.DrawRectangle(new SolidColorBrush(background), null, new Rect(0, 0, plan.Width, plan.Height));
+                target.Render(backdrop);
+                foreach (var placement in plan.Placements)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var visual = new DrawingVisual();
+                    var image = entries[placement.Index].Decode(Math.Max(placement.Width, placement.Height));
+                    using (var context = visual.RenderOpen())
+                        context.DrawImage(image, new Rect(placement.X, placement.Y, placement.Width, placement.Height));
+                    target.Render(visual);
+                }
+                token.ThrowIfCancellationRequested();
+                using var output = OutputReservation.Create(directory, stem, extension);
+                BitmapEncoder encoder = asJpeg ? new JpegBitmapEncoder { QualityLevel = 92 } : new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(target));
+                using (var file = File.OpenWrite(output.Path)) encoder.Save(file);
+                token.ThrowIfCancellationRequested();
+                output.Complete();
+                result.SetResult(output.Path);
+            }
+            catch (OperationCanceledException) { result.SetCanceled(token); }
+            catch (Exception exception) { result.SetException(exception); }
+        }) { IsBackground = true, Name = "Stitch export" };
+        worker.SetApartmentState(ApartmentState.STA);
+        worker.Start();
+        return result.Task;
     }
 }

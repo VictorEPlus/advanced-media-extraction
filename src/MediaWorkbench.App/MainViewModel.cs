@@ -1125,7 +1125,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         QueueExport($"Audio from {asset.Name}", (progress, token) => selectedEngine.ExportAudioAsync(asset, info, track, channel, range, directory, progress, token));
     });
 
-    private void QueueExport(string title, Func<IProgress<ExportProgress>, CancellationToken, Task<string>> action)
+    private void QueueExport(string title, Func<IProgress<ExportProgress>, CancellationToken, Task<string>> action, Action? release = null)
     {
         if (ActiveJobCount >= 20)
             throw new InvalidOperationException("The queue is full. Wait for a job to finish or cancel one.");
@@ -1133,10 +1133,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Jobs.Insert(0, job);
         NotifyJobState();
         Status = $"Queued: {title}. Output goes to {settings.ExportDirectory}.";
-        _ = RunExportAsync(job, action);
+        _ = RunExportAsync(job, action, release);
     }
 
-    private async Task RunExportAsync(ExportJobViewModel job, Func<IProgress<ExportProgress>, CancellationToken, Task<string>> action)
+    private async Task RunExportAsync(ExportJobViewModel job, Func<IProgress<ExportProgress>, CancellationToken, Task<string>> action, Action? release)
     {
         var acquired = false;
         var recordStatus = "Failed";
@@ -1173,6 +1173,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             job.IsFinished = true;
             if (acquired)
                 exportGate.Release();
+            release?.Invoke();
             RecordJob(job, recordStatus);
             NotifyJobState();
         }
@@ -1392,6 +1393,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         disposed = true;
         Guard(() => settingsStore.Save(WithBrowsingPreferences(settings)));
         DisposeWorkspace();
+        foreach (var entry in StitchItems) entry.Release();
         foreach (var job in Jobs.Where(job => !job.IsFinished).ToArray())
         {
             job.IsFinished = true;
