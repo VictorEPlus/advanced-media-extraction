@@ -10,49 +10,66 @@ public static class TagReconciler
 {
     public sealed record Result(int Moved, int Copied, int FoldersMoved)
     {
-        public bool Changed => Moved + Copied + FoldersMoved > 0;
+        public int Detached { get; init; }
+        public bool Changed => Moved + Copied + FoldersMoved + Detached > 0;
     }
 
     public static Result Reconcile(TagStore store, string root, IReadOnlyCollection<MediaAsset> scanned, CancellationToken cancellationToken = default, Func<string, bool>? exists = null)
     {
         exists ??= File.Exists;
-        var files = store.ReadFiles();
-        var taggedPaths = new HashSet<string>(files.Select(file => file.Path), StringComparer.OrdinalIgnoreCase);
-        var orphans = files.Where(file => !exists(file.Path)).ToList();
+        var files = store.ReadFiles(includeDetached: true);
+        if (files.Count == 0) return new Result(0, 0, ReconcileFolders(store, root, cancellationToken));
+        var orphans = new HashSet<TaggedFile>();
+        var replaced = new List<TaggedFile>();
+        var taggedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TagStore.IsDetached(file.Path) || !exists(file.Path)) orphans.Add(file);
+            else if (file.Identity is not null && FileIdentity.Read(file.Path) is { } id && file.Identity != id)
+            {
+                replaced.Add(file);
+                orphans.Add(file);
+            }
+            else taggedPaths.Add(file.Path);
+        }
+        var moves = new List<(long Id, MediaAsset Asset, string Identity)>();
         var untagged = scanned.Where(asset => !taggedPaths.Contains(asset.FullPath)).ToList();
         var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var moved = 0;
         var copied = 0;
 
-        // Renamed or moved on the same drive: same ID, and a move keeps the size and the date, so only those are opened.
-        foreach (var orphan in orphans.Where(file => file.Identity is not null).ToList())
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            foreach (var candidate in untagged)
-            {
-                if (claimed.Contains(candidate.FullPath) || candidate.Length != orphan.Size || candidate.ModifiedTicks != orphan.Modified)
-                    continue;
-                if (FileIdentity.Read(candidate.FullPath) != orphan.Identity)
-                    continue;
-                store.MoveFile(orphan.Id, candidate.FullPath);
-                claimed.Add(candidate.FullPath);
-                orphans.Remove(orphan);
-                moved++;
-                break;
-            }
-        }
-
-        // Same content: a move to another drive (the original is gone) or a copy (it is still there).
-        var bySize = files.Where(file => file.Fingerprint is not null).GroupBy(file => file.Size).ToDictionary(group => group.Key, group => group.ToList());
+        // One lookup and at most one identity read per candidate, even for equal timestamps.
+        var wanted = orphans.Where(file => file.Identity is not null)
+            .ToLookup(file => (file.Size, file.Modified, file.Identity));
+        var stamps = orphans.Select(file => (file.Size, file.Modified)).ToHashSet();
         foreach (var candidate in untagged)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (claimed.Contains(candidate.FullPath) || !bySize.TryGetValue(candidate.Length, out var sameSize))
+            if (!stamps.Contains((candidate.Length, candidate.ModifiedTicks)) ||
+                FileIdentity.Read(candidate.FullPath) is not { } id) continue;
+            var match = wanted[(candidate.Length, candidate.ModifiedTicks, id)].FirstOrDefault(orphans.Contains);
+            if (match is null) continue;
+            moves.Add((match.Id, candidate, id));
+            claimed.Add(candidate.FullPath);
+            orphans.Remove(match);
+            moved++;
+        }
+
+        if (replaced.Count + moves.Count > 0) store.ApplyIdentityChanges(replaced, moves);
+
+        // Same content: a move to another drive (the original is gone) or a copy (it is still there).
+        var byContent = files.Where(file => file.Fingerprint is not null).ToLookup(file => (file.Size, file.Fingerprint));
+        var sizes = byContent.Select(group => group.Key.Size).ToHashSet();
+        foreach (var candidate in untagged)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (claimed.Contains(candidate.FullPath) || !sizes.Contains(candidate.Length))
                 continue;
             var fingerprint = FingerprintOf(store, candidate, cancellationToken);
             if (fingerprint is null)
                 continue;
-            var matches = sameSize.Where(file => file.Fingerprint == fingerprint).ToList();
+            var matches = byContent[(candidate.Length, fingerprint)].ToList();
             if (matches.Count == 0)
                 continue;
             if (matches.FirstOrDefault(orphans.Contains) is { } gone)
@@ -69,7 +86,7 @@ public static class TagReconciler
             claimed.Add(candidate.FullPath);
         }
 
-        return new Result(moved, copied, ReconcileFolders(store, root, cancellationToken));
+        return new Result(moved, copied, ReconcileFolders(store, root, cancellationToken)) { Detached = replaced.Count };
     }
 
     /// <summary>A tagged folder that is gone is looked for, by its ID, among the folders under the scanned root on the same drive.</summary>
@@ -108,7 +125,8 @@ public static class TagReconciler
         foreach (var file in store.ReadFiles())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (_, size, modified) = TagStore.Stamp(file.Path);
+            var (identity, size, modified) = TagStore.Stamp(file.Path);
+            if (file.Identity is not null && identity != file.Identity) continue;
             if (size == 0 && modified == 0)
                 continue;
             if (file.Fingerprint is not null && file.Size == size && file.Modified == modified)

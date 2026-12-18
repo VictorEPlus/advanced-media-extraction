@@ -6,6 +6,47 @@ namespace MediaWorkbench.Tests;
 public sealed class LibraryAndFavoritesTests
 {
     [Fact]
+    public void ExistingCatalogUpgradesWithoutLosingStars()
+    {
+        using var temp = new TemporaryDirectory();
+        var db = temp.FilePath("old.db");
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db};Pooling=False"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE assets(root TEXT,relative_path TEXT,kind TEXT,size INTEGER,modified INTEGER,
+                    favorite INTEGER DEFAULT 0,PRIMARY KEY(root,relative_path));
+                INSERT INTO assets VALUES($root,'one.png','Photo',1,2,1);
+                """;
+            command.Parameters.AddWithValue("$root", temp.Path);
+            command.ExecuteNonQuery();
+        }
+        var upgraded = new CatalogStore(db);
+        var (asset, favorite) = Assert.Single(upgraded.ReadIndex(temp.Path));
+        Assert.True(favorite);
+        upgraded.SetFavorite(asset, false);
+        Assert.Empty(new CatalogStore(db).GetFavoritePaths());
+    }
+
+    [Fact]
+    public void NestedRootsInheritTogglesAndImportsInEitherOrder()
+    {
+        using var temp = new TemporaryDirectory();
+        var store = new CatalogStore(temp.FilePath("favorites.db"));
+        var parent = new MediaAsset(temp.Path, Path.Combine("nested", "a.png"), MediaKind.Photo, 1, 2);
+        var child = parent with { Root = Path.Combine(temp.Path, "nested"), RelativePath = "a.png" };
+        store.SetFavorite(parent, true);
+        store.Index([child]);
+        Assert.True(Assert.Single(store.ReadIndex(child.Root)).Favorite);
+        var json = store.ExportFavorites(parent.Root);
+        store.SetFavorite(child, false);
+        Assert.False(Assert.Single(store.ReadIndex(parent.Root)).Favorite);
+        Assert.Equal(1, store.ImportFavorites(parent.Root, json));
+        Assert.True(Assert.Single(store.ReadIndex(child.Root)).Favorite);
+    }
+
+    [Fact]
     public void ScanIncludesNestedMediaAndIgnoresOtherFiles()
     {
         using var temporary = new TemporaryDirectory();

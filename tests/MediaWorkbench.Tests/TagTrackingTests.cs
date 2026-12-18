@@ -29,6 +29,31 @@ public sealed class TagTrackingTests
         Assert.NotEqual(identity, FileIdentity.Read(copy));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacementCannotStealTagsEvenIfOriginalAppearsInALaterScan(bool later)
+    {
+        using var temp = new TemporaryDirectory();
+        var original = temp.FilePath("a.png");
+        var renamed = temp.FilePath("b.png");
+        var store = new TagStore(temp.FilePath("tags.db"));
+        File.WriteAllText(original, "original");
+        store.Add(original, ["keep"]);
+        TagReconciler.FillFingerprints(store);
+        File.Move(original, renamed);
+        File.WriteAllText(original, "replacement");
+        TagReconciler.FillFingerprints(store);
+        if (later)
+        {
+            TagReconciler.Reconcile(store, temp.Path, [Scan(temp.Path, original)]);
+            Assert.Empty(store.ReadAll());
+        }
+        TagReconciler.Reconcile(store, temp.Path, ScanAll(temp.Path));
+        Assert.Equal(["keep"], store.ReadAll()[renamed]);
+        Assert.False(store.ReadAll().ContainsKey(original));
+    }
+
     [Fact]
     public void TagsFollowARenamedOrMovedFileAndNotAFileThatOnlyLooksTheSame()
     {

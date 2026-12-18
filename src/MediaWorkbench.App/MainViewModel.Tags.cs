@@ -296,7 +296,7 @@ public sealed partial class MainViewModel
     /// </summary>
     private async Task ReconcileTagsAsync(WorkspaceFolder folder)
     {
-        if (folder.IsVirtual || taggedFiles.Count == 0 && folderTagIndex.Count == 0)
+        if (folder.IsVirtual)
             return;
         var scanned = Assets.Where(item => item.Owner == folder).Select(item => item.Asset).ToList();
         await tagWork.WaitAsync(lifetime.Token);
@@ -312,6 +312,7 @@ public sealed partial class MainViewModel
             ReloadTags();
             RefreshView();
             var parts = new List<string>();
+            if (result.Detached > 0) parts.Add($"{result.Detached:N0} replaced files separated from their original tags");
             if (result.Moved > 0) parts.Add($"{result.Moved:N0} moved or renamed {(result.Moved == 1 ? "file kept its" : "files kept their")} tags");
             if (result.Copied > 0) parts.Add($"{result.Copied:N0} {(result.Copied == 1 ? "copy" : "copies")} got the original's tags");
             if (result.FoldersMoved > 0) parts.Add($"{result.FoldersMoved:N0} moved {(result.FoldersMoved == 1 ? "folder kept its" : "folders kept their")} tags");

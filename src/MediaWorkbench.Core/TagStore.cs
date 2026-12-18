@@ -72,7 +72,7 @@ public sealed class TagStore
     public Dictionary<string, string[]> ReadAll() =>
         ReadFiles().ToDictionary(file => file.Path, file => file.Tags.ToArray(), StringComparer.OrdinalIgnoreCase);
 
-    public List<TaggedFile> ReadFiles()
+    public List<TaggedFile> ReadFiles(bool includeDetached = false)
     {
         using var connection = Open();
         var tags = new Dictionary<long, List<string>>();
@@ -93,6 +93,7 @@ public sealed class TagStore
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
+                if (!includeDetached && IsDetached(reader.GetString(1))) continue;
                 var id = reader.GetInt64(0);
                 if (!tags.TryGetValue(id, out var list) || list.Count == 0) continue;
                 files.Add(new TaggedFile(id, reader.GetString(1), Text(reader, 2), reader.GetInt64(3), reader.GetInt64(4), Text(reader, 5), Text(reader, 6), list));
@@ -172,6 +173,26 @@ public sealed class TagStore
         to = Path.TrimEndingDirectorySeparator(Path.GetFullPath(to));
         using var connection = Open();
         Execute(connection, null, "UPDATE OR IGNORE folder_tags SET folder=$to, identity=$identity WHERE folder=$from;", ("$from", from), ("$to", to), ("$identity", (object?)FileIdentity.Read(to) ?? DBNull.Value));
+    }
+
+    // A non-path key preserves the original record for a later scan without tagging its replacement.
+    internal static bool IsDetached(string key) => key.StartsWith("detached:", StringComparison.Ordinal);
+
+    internal void ApplyIdentityChanges(IEnumerable<TaggedFile> replaced,
+        IEnumerable<(long Id, MediaAsset Asset, string Identity)> moves)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        foreach (var file in replaced)
+        {
+            Execute(connection, transaction, "UPDATE tagged_files SET path='detached:' || id WHERE id=$id AND path=$path;",
+                ("$id", file.Id), ("$path", file.Path));
+            Execute(connection, transaction, "DELETE FROM fingerprints WHERE path=$path;", ("$path", file.Path));
+        }
+        foreach (var (id, asset, identity) in moves)
+            Execute(connection, transaction, "UPDATE OR IGNORE tagged_files SET path=$path, identity=$identity, size=$size, modified=$modified WHERE id=$id;",
+                ("$id", id), ("$path", asset.FullPath), ("$identity", identity), ("$size", asset.Length), ("$modified", asset.ModifiedTicks));
+        transaction.Commit();
     }
 
     /// <summary>A tagged file was found somewhere else: the record now points there, with its new ID, size and date.</summary>
