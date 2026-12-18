@@ -60,6 +60,16 @@ internal static partial class DesktopSmokeTest
         Require(model.StitchItems.Count == 1, "Remove should take out exactly one picture.");
         model.ClearStitchCommand.Execute(null);
         Require(model.ShowStitchEmpty && model.StitchPreview is null, "Clearing the stitch should empty the preview too.");
+        await Task.WhenAll(model.AddToStitchCommand.ExecuteAsync(video), model.AddToStitchCommand.ExecuteAsync(photo));
+        Require(model.StitchItems.Select(item => item.Source).SequenceEqual([video.Asset.FullPath, photo.Asset.FullPath]),
+            "Concurrent additions must stay in request order.");
+        model.StitchAsJpeg = true;
+        model.ExportStitchCommand.Execute(null);
+        model.ClearStitchCommand.Execute(null);
+        await WaitUntilAsync(() => model.Jobs.All(job => job.IsFinished), token);
+        Require(File.Exists(model.Jobs[0].OutputPath), "Clearing the editor must preserve queued snapshots.");
+        Require(!Directory.EnumerateFiles(Path.Combine(dataDirectory, "cache"), "*.stitch").Any(), "Release finished snapshots.");
+        model.StitchAsJpeg = false;
         model.IsPreviewTab = true;
     }
 }

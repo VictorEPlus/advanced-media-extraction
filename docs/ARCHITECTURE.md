@@ -58,9 +58,9 @@ With **Preview follows scroll** on, `MainWindow.Filmstrip.cs` finds the live thu
 
 ## Combining pictures
 
-`StitchLayout` in the core project works out the combined picture from the source sizes alone: where each picture goes and how big it is drawn, as plain arithmetic with no drawing and no WPF, so it is unit-tested directly. Matching sizes never enlarges a picture (a row matches the shortest, a column the narrowest, a grid fits each into the smallest box), and a plan larger than 20,000 pixels on a side is scaled down as a whole rather than refused.
+`StitchLayout` in the core project works out the combined picture from the source sizes alone: where each picture goes and how big it is drawn, as plain arithmetic with no drawing and no WPF, so it is unit-tested directly. Matching sizes never enlarges a picture (a row matches the shortest, a column the narrowest, a grid fits each into the smallest box), and plans scale down to fit both 20,000 pixels per side and 100 megapixels total.
 
-`StitchRenderer` in the application draws a plan with `DrawingVisual` and `RenderTargetBitmap`. The preview and the export are the same call with a different scale, so what is shown is what is saved. The full-size drawing happens on the interface thread, where the pictures live, and the result is frozen so only encoding and writing are left for the export job.
+The editor retains a preview of up to 768 pixels per edge for each picture and an automatically deleted, lossless snapshot on disk. The combined preview fits within 1,400 pixels per edge. Queued jobs retain the snapshots even when the editor is cleared. A dedicated STA thread draws the plan one picture at a time into a WPF render target and encodes directly to the reserved output file.
 
 ## Background work and playback
 

@@ -23,6 +23,7 @@ public static class StitchLayout
 {
     /// <summary>No side of a combined picture goes past this; beyond it the whole plan is scaled down to fit.</summary>
     public const int MaximumSide = 20000;
+    public const long MaximumPixels = 100_000_000;
     public const int MaximumGap = 400;
     public const int MaximumColumns = 12;
 
@@ -126,14 +127,21 @@ public static class StitchLayout
         if (plan.IsEmpty)
             return StitchPlan.Empty;
         var longest = Math.Max(plan.Width, plan.Height);
-        if (longest <= MaximumSide)
+        var pixels = (long)plan.Width * plan.Height;
+        if (longest <= MaximumSide && pixels <= MaximumPixels)
             return plan;
-        var factor = MaximumSide / (double)longest;
-        return new StitchPlan(
-            Math.Max(1, (int)Math.Round(plan.Width * factor)),
-            Math.Max(1, (int)Math.Round(plan.Height * factor)),
-            plan.Placements.Select(placement => new StitchPlacement(placement.Index,
-                (int)Math.Round(placement.X * factor), (int)Math.Round(placement.Y * factor),
-                Math.Max(1, (int)Math.Round(placement.Width * factor)), Math.Max(1, (int)Math.Round(placement.Height * factor)))).ToList());
+        var factor = Math.Min(MaximumSide / (double)longest, Math.Sqrt(MaximumPixels / (double)pixels));
+        var width = Math.Max(1, (int)Math.Floor(plan.Width * factor));
+        var height = Math.Max(1, (int)Math.Floor(plan.Height * factor));
+        // Map shared edges together so rounding cannot add seams or extend past the canvas.
+        int X(int x) => (int)Math.Round(x * (double)width / plan.Width);
+        int Y(int y) => (int)Math.Round(y * (double)height / plan.Height);
+        return new StitchPlan(width, height, plan.Placements.Select(p =>
+        {
+            var left = Math.Min(width - 1, X(p.X));
+            var top = Math.Min(height - 1, Y(p.Y));
+            return new StitchPlacement(p.Index, left, top, Math.Max(1, X(p.X + p.Width) - left),
+                Math.Max(1, Y(p.Y + p.Height) - top));
+        }).ToList());
     }
 }
