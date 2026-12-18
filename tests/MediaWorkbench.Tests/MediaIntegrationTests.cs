@@ -252,6 +252,33 @@ public sealed class MediaIntegrationTests(MediaFixture fixture) : IClassFixture<
     }
 
     [Fact]
+    public async Task DelayedAudioKeepsItsOffsetInTrimsAndSilentSelections()
+    {
+        using var output = new TemporaryDirectory();
+        var source = output.FilePath("late.mkv");
+        await new ProcessRunner().RunAsync(fixture.Tools.Ffmpeg,
+            ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=10:d=4", "-itsoffset", "1",
+             "-f", "lavfi", "-i", "sine=d=2:r=48000", "-c:v", "ffv1", "-c:a", "pcm_s16le", source]);
+        var asset = fixture.Asset(source);
+        var engine = fixture.Engine;
+        var info = await engine.ProbeAsync(source);
+        var frames = await engine.IndexFramesAsync(source, info);
+        var clip = await engine.TrimVideoAsync(asset, new FrameRange(5, 34), frames, info, output.Path);
+        var trimmed = await engine.ProbeAsync(clip);
+        var wave = await engine.GetWaveformAsync(fixture.Asset(clip), trimmed, trimmed.AudioTracks[0]);
+        Assert.InRange(wave.Duration, 2.99, 3.05);
+        Assert.True(wave.Maximum.Take(45).Max() < 0.01);
+        Assert.True(wave.Maximum.Skip(55).Take(20).Max() > 0.05);
+        foreach (var start in new[] { 0.0, 3.5 })
+        {
+            var path = await engine.ExportAudioAsync(asset, info, info.AudioTracks[0], null, new TimeRange(start, start + 0.5), output.Path);
+            var samples = ReadWaveSamples(await File.ReadAllBytesAsync(path));
+            Assert.Equal(24000, samples.Length);
+            Assert.All(samples, sample => Assert.Equal(0, sample));
+        }
+    }
+
+    [Fact]
     public async Task AudioRangeExtractsTheChosenChannelNotAMonoMix()
     {
         using var output = new TemporaryDirectory();
@@ -361,7 +388,7 @@ public sealed class MediaIntegrationTests(MediaFixture fixture) : IClassFixture<
             var length = reader.ReadUInt32();
             if (name == "data")
             {
-                var samples = new short[Math.Min(length / 2, 4800)];
+                var samples = new short[length / 2];
                 for (var index = 0; index < samples.Length; index++)
                     samples[index] = reader.ReadInt16();
                 return samples;

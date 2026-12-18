@@ -34,7 +34,7 @@ public sealed partial class MainViewModel
     public bool ShowNoSoundNote => IsVideo && mediaInfo is not null && !HasAudio;
     /// <summary>The preview is showing the player's picture rather than a decoded still.</summary>
     public bool ShowVideoSurface => LiveImage is not null && !IsAudio;
-    public bool CanSnipAudio => HasAudio && mediaInfo is not null && AudioEnd > AudioStart;
+    public bool CanSnipAudio => HasAudio && mediaInfo is not null && (!IsVideo || HasFrames) && AudioEnd > AudioStart;
     public bool CanPlayRange => CanPlay && (HasFrames || IsAudio && AudioEnd > AudioStart);
     public string PlayRangeLabel => IsAudio ? "Play selection" : "Play marked range";
     /// <summary>Seconds across the waveform. For a video it ends at the last frame so it lines up with the frame timeline above it.</summary>

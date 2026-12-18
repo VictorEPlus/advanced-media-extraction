@@ -53,7 +53,7 @@ public sealed class VideoTransformTests
         Assert.Equal("transpose=2", new VideoTransform(null, -90).Filter(200, 120));
         Assert.Equal("hflip,vflip", new VideoTransform(null, 180).Filter(200, 120));
         var transform = new VideoTransform(new PixelCrop(11, 7, 101, 51), 90);
-        Assert.Equal("crop=100:50:11:7,transpose=1", transform.Filter(200, 120));
+        Assert.Equal("crop=100:50:11:7:exact=1,transpose=1", transform.Filter(200, 120));
         Assert.Equal((50, 100), transform.OutputSize(200, 120));
         Assert.False(transform.IsIdentity(200, 120));
         // A crop that reaches outside the frame is pulled back inside rather than failing the export.

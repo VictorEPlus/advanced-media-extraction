@@ -707,7 +707,7 @@
                                     <TextBox Grid.Column="4" Text="{Binding AudioEnd, StringFormat=0.######}" AutomationProperties.Name="Audio end seconds" />
                                 </Grid>
                                 <TextBlock Text="{Binding AudioSelectionText}" Style="{StaticResource Hint}" />
-                                <Button Content="Export marked sound to WAV" Command="{Binding ExportAudioCommand}" />
+                                <Button Content="Export marked sound to WAV" IsEnabled="{Binding CanSnipAudio}" Command="{Binding ExportAudioCommand}" />
                             </local:SpacedPanel>
                             <StackPanel x:Name="ExportQueueSection">
                                 <TextBlock Text="QUEUE" Style="{StaticResource SectionTitle}" />

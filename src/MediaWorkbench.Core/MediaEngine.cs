@@ -387,7 +387,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
             "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"
         };
         if (info.AudioTracks.Count > 0)
-            arguments.AddRange(["-map", $"0:{info.AudioTracks[0].StreamIndex}", "-af", $"atrim=start={MediaNumber.Format(times.Start)}:end={MediaNumber.Format(times.End)},asetpts=PTS-STARTPTS", "-c:a", "aac"]);
+            arguments.AddRange(["-map", $"0:{info.AudioTracks[0].StreamIndex}", "-af", AudioFilter(times), "-c:a", "aac"]);
         arguments.AddRange(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", output.Path]);
         await runner.RunAsync(tools.Ffmpeg, arguments, line => ReportTimeProgress(line, times.Duration, progress), cancellationToken);
         output.Complete();
@@ -462,6 +462,10 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
         return right - left >= VideoTransform.MinimumSize && bottom - top >= VideoTransform.MinimumSize ? new PixelCrop(left, top, right - left, bottom - top) : null;
     }
 
+    // Match the waveform timeline before slicing, including silence before or after the track.
+    private static string AudioFilter(TimeRange range) =>
+        $"aresample=async=1:first_pts=0,apad,atrim=start={MediaNumber.Format(range.Start)}:end={MediaNumber.Format(range.End)},asetpts=PTS-STARTPTS";
+
     public async Task<string> ExportAudioAsync(MediaAsset asset, MediaInfo info, AudioTrack track, int? channel, TimeRange range,
         string directory, IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -471,12 +475,15 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
         if (channel is < 0 || channel >= track.Channels)
             throw new ArgumentOutOfRangeException(nameof(channel));
         using var output = OutputReservation.Create(directory, Path.GetFileNameWithoutExtension(asset.Name) + "_audio", ".wav");
-        var filter = $"atrim=start={MediaNumber.Format(range.Start)}:end={MediaNumber.Format(range.End)},asetpts=PTS-STARTPTS";
+        var filter = AudioFilter(range);
         if (channel.HasValue)
             filter += $",pan=mono|c0=c{channel.Value}";
         await runner.RunAsync(tools.Ffmpeg,
             ["-v", "error", "-nostdin", "-y", "-i", asset.FullPath, "-map", $"0:{track.StreamIndex}", "-vn", "-af", filter, "-c:a", "pcm_s16le", "-progress", "pipe:1", "-nostats", output.Path],
             line => ReportTimeProgress(line, range.Duration, progress), cancellationToken);
+        var written = await ProbeAsync(output.Path, cancellationToken);
+        if (written.Duration <= 0 || Math.Abs(written.Duration - range.Duration) > 0.001)
+            throw new IOException("The WAV duration does not match the selected range.");
         output.Complete();
         return output.Path;
     }
