@@ -48,6 +48,7 @@ public sealed partial class FolderRowViewModel(FolderNode node, int depth, bool 
     internal bool SameAs(FolderRowViewModel other) =>
         Depth == other.Depth && IsExpanded == other.IsExpanded && Node.Name == other.Node.Name && Node.Total == other.Node.Total
         && Node.Photos == other.Node.Photos && Node.Videos == other.Node.Videos && Node.Children.Count == other.Node.Children.Count
+        && Node.FirstCover == other.Node.FirstCover && Node.LastCover == other.Node.LastCover
         && HasFolderTags == other.HasFolderTags;
 
     /// <summary>This row with the freshly built node behind it, keeping the row (and its covers) itself.</summary>
@@ -191,18 +192,12 @@ public sealed partial class MainViewModel
         if (row.CoversRequested)
             return;
         row.CoversRequested = true;
-        var path = row.Node.Path;
-        var inFolder = Assets
-            .Where(item => item.Asset.Kind != MediaKind.Audio && FolderTree.Contains(path, item.FolderKey))
-            .Order(Comparer<AssetViewModel>.Create((left, right) => NaturalOrder.Compare(left.Asset.RelativePath, right.Asset.RelativePath)))
-            .ToList();
-        if (inFolder.Count == 0)
-            return;
+        if (row.Node.FirstCover is not { } first) return;
         try
         {
-            row.CoverFirst = await thumbnails.LoadAsync(inFolder[0].Asset, engine, lifetime.Token);
-            if (inFolder.Count > 1)
-                row.CoverLast = await thumbnails.LoadAsync(inFolder[^1].Asset, engine, lifetime.Token);
+            row.CoverFirst = await thumbnails.LoadAsync(first, engine, lifetime.Token);
+            if (row.Node.LastCover is { } last && last != first)
+                row.CoverLast = await thumbnails.LoadAsync(last, engine, lifetime.Token);
         }
         catch (OperationCanceledException) { }
         catch (Exception) { }
@@ -392,6 +387,7 @@ public sealed partial class MainViewModel
                 // The merged node's path runs past the label; rebuild the label node above it.
                 var top = new FolderNode(folder.Label, folder.Label)
                 {
+                    FirstCover = child.FirstCover, LastCover = child.LastCover,
                     Photos = child.Photos, Videos = child.Videos, Audio = child.Audio, Bytes = child.Bytes, FolderCount = child.FolderCount + 1
                 };
                 child.Name = child.Path[(folder.Label.Length + 1)..];

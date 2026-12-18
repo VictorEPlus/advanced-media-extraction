@@ -315,6 +315,7 @@ public sealed partial class MainViewModel
         var collection = collectionStore.Load(target.FilePath);
         var updated = CollectionStore.Add(collection, paths);
         SaveCollection(target, updated);
+        _ = RefreshCollectionAsync(target.FilePath, updated);
         Status = $"Added {updated.Paths.Length - collection.Paths.Length:N0} to {target.Name}. Only the file's place is noted; nothing is copied.";
     }
 
@@ -328,8 +329,7 @@ public sealed partial class MainViewModel
             var collection = CollectionStore.Remove(collectionStore.Load(target.FilePath), item.Asset.FullPath);
             SaveCollection(target, collection);
             Status = $"Took {item.Name} out of {target.Name}. The file itself is untouched.";
-            if (CurrentFolder?.CollectionPath == target.FilePath)
-                await ShowVirtualFolderAsync($"Collection {collection.Name.Replace('\\', ' ')}", collection.Paths, target.FilePath);
+            await RefreshCollectionAsync(target.FilePath, collection);
         }
         catch (Exception exception) { ReportError(exception); }
     }
@@ -363,7 +363,7 @@ public sealed partial class MainViewModel
             var collection = CollectionStore.Remove(collectionStore.Load(file), SelectedAsset.Asset.FullPath);
             if (Collections.FirstOrDefault(item => item.FilePath == file) is { } target) SaveCollection(target, collection);
             else collectionStore.Save(file, collection);
-            await ShowVirtualFolderAsync($"Collection {collection.Name.Replace('\\', ' ')}", collection.Paths, file);
+            await RefreshCollectionAsync(file, collection);
         }
         catch (Exception exception) { ReportError(exception); }
     }

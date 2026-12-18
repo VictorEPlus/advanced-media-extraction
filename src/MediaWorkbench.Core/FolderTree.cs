@@ -9,6 +9,16 @@ public sealed class FolderNode(string name, string path)
     public List<FolderNode> Children { get; } = [];
     public int DirectPhotos { get; set; }
     public int DirectVideos { get; set; }
+    public MediaAsset? FirstCover { get; set; }
+    public MediaAsset? LastCover { get; set; }
+
+    internal void ConsiderCover(MediaAsset asset)
+    {
+        if (asset.Kind == MediaKind.Audio) return;
+        if (FirstCover is null || NaturalOrder.Compare(asset.RelativePath, FirstCover.RelativePath) < 0) FirstCover = asset;
+        if (LastCover is null || NaturalOrder.Compare(asset.RelativePath, LastCover.RelativePath) >= 0) LastCover = asset;
+    }
+
     public int DirectAudio { get; set; }
     public long DirectBytes { get; set; }
     public int Photos { get; set; }
@@ -54,6 +64,7 @@ public static class FolderTree
                 }
                 node = child;
             }
+            node.ConsiderCover(asset);
             switch (asset.Kind)
             {
                 case MediaKind.Photo: node.DirectPhotos++; break;
@@ -102,6 +113,8 @@ public static class FolderTree
         foreach (var child in node.Children)
         {
             Aggregate(child);
+            if (child.FirstCover is { } first) node.ConsiderCover(first);
+            if (child.LastCover is { } last) node.ConsiderCover(last);
             node.Photos += child.Photos;
             node.Videos += child.Videos;
             node.Audio += child.Audio;
