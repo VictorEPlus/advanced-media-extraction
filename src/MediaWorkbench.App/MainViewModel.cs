@@ -242,6 +242,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         for (var channel = 0; channel < (value?.Channels ?? 0); channel++)
             AudioChannels.Add($"Channel {channel + 1} only");
         SelectedChannelIndex = 0;
+        if (ShowPlayback && value is not null) ApplyAudioTrack();
         _ = LoadWaveformAsync();
     }
 
@@ -894,6 +895,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         using var media = new Media(libVlc, path, FromType.FromPath);
         // Start at the right moment from the first picture, rather than starting at zero and seeking once it plays.
         media.AddOption(":start-time=" + (startMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+        if (SelectedAudioTrack is { } track && AudioTracks.IndexOf(track) is >= 0 and var ordinal)
+            media.AddOption($":audio-track={ordinal}");
         playerMediaPath = path;
         verifyStartPending = startMs > 0;
         if (!Player.Play(media))
@@ -924,7 +927,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Status = "Playing from the start.";
     });
 
-    private void OnPlaying(object? sender, EventArgs args) { }
+    private void OnPlaying(object? sender, EventArgs args) =>
+        Application.Current.Dispatcher.BeginInvoke(ApplyAudioTrack);
+
+    // FFprobe stream indexes are not VLC elementary stream IDs. Match by audio ordinal.
+    internal static int? PlaybackTrackId(IEnumerable<int> ids, int ordinal) =>
+        ordinal < 0 ? null : ids.Where(id => id >= 0).Cast<int?>().ElementAtOrDefault(ordinal);
+
+    private void ApplyAudioTrack()
+    {
+        if (disposed || !ShowPlayback || SelectedAudioTrack is not { } track) return;
+        var id = PlaybackTrackId(Player.AudioTrackDescription.Select(t => t.Id), AudioTracks.IndexOf(track));
+        if (id is { } selected && Player.AudioTrack != selected && !Player.SetAudioTrack(selected))
+            Notify(NotificationKind.Info, "The player could not switch to the selected audio track.");
+    }
 
     private void OnEndReached(object? sender, EventArgs args) => Application.Current.Dispatcher.BeginInvoke(() =>
     {
@@ -1048,7 +1064,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             AudioStart = range.Start;
             AudioEnd = range.End;
         }
-        catch (ArgumentException) { }
+        catch (ArgumentException)
+        {
+            AudioStart = AudioEnd = 0;
+        }
     }
 
     [RelayCommand]
@@ -1117,7 +1136,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var asset = SelectedAsset?.Asset ?? throw new InvalidOperationException("Select media first.");
         var info = mediaInfo ?? throw new InvalidOperationException("Wait for the media to load.");
         var track = SelectedAudioTrack ?? throw new InvalidOperationException("Select an audio track.");
-        var range = new TimeRange(AudioStart, AudioEnd);
+        var range = IsVideo ? new FrameRange(InFrame, OutFrame).ToTimeRange(frames, info.Duration)
+            : new TimeRange(AudioStart, AudioEnd);
         range.Validate(info.Duration);
         int? channel = SelectedChannelIndex > 0 ? SelectedChannelIndex - 1 : null;
         var selectedEngine = engine;

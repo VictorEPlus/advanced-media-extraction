@@ -17,6 +17,10 @@ internal static partial class DesktopSmokeTest
         model.SelectAudioRange(0.2, 0.6);
         Require(model.InFrame == 1 && model.OutFrame == 3, $"A section dragged on the sound should snap to whole frames (expected 1 to 3, got {model.InFrame} to {model.OutFrame}).");
         Require(Math.Abs(model.AudioStart - 1 / 6.0) < 0.002 && Math.Abs(model.AudioEnd - 4 / 6.0) < 0.002, "The audio selection should cover exactly the marked frames.");
+        model.InFrame = 4;
+        Require(!model.CanSnipAudio && model.AudioEnd == 0, "An invalid range must discard the previous audio selection.");
+        model.InFrame = 1;
+        Require(MainViewModel.PlaybackTrackId([-1, 3, 9], 1) == 9, "Skip the disabled track when selecting a VLC track.");
         model.SeekAudio(0.51);
         await WaitUntilAsync(() => !model.IsPreviewBusy, token);
         Require(model.CurrentFrame == 3 && model.DisplayedFrame == 3 && Math.Abs(model.AudioPosition - 0.5) < 0.002, "Clicking the sound should go to the frame showing at that moment.");

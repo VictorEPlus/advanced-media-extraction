@@ -51,7 +51,7 @@ public sealed record VideoTransform(PixelCrop? Crop, int Rotation)
         var parts = new List<string>();
         var crop = EncodedCrop(width, height);
         if (crop != new PixelCrop(0, 0, width, height))
-            parts.Add(string.Create(CultureInfo.InvariantCulture, $"crop={crop.Width}:{crop.Height}:{crop.X}:{crop.Y}"));
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"crop={crop.Width}:{crop.Height}:{crop.X}:{crop.Y}:exact=1"));
         switch (NormalizeRotation(Rotation))
         {
             case 90: parts.Add("transpose=1"); break;
