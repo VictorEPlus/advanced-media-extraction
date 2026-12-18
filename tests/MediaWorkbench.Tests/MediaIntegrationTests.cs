@@ -148,6 +148,23 @@ public sealed class MediaIntegrationTests(MediaFixture fixture) : IClassFixture<
     }
 
     [Fact]
+    public async Task MetadataWritesEnforceTheCacheBudgetAndPreserveUnrelatedFiles()
+    {
+        using var output = new TemporaryDirectory();
+        var engine = new MediaEngine(fixture.Tools, output.Path, 1);
+        var asset = fixture.Asset(fixture.VideoPath);
+        var info = await engine.ProbeAsync(asset.FullPath);
+        var old = output.FilePath("old.png");
+        var unrelated = output.FilePath("notes.txt");
+        File.WriteAllText(unrelated, "keep");
+        File.WriteAllBytes(old, new byte[1024 * 1024]);
+        await engine.IndexFramesAsync(asset, info);
+        Assert.False(File.Exists(old));
+        Assert.Single(Directory.GetFiles(output.Path, "*.index.json"));
+        Assert.Equal("keep", File.ReadAllText(unrelated));
+    }
+
+    [Fact]
     public async Task IndexingReportsProgressWithoutFloodingAndStaysSilentWhenCached()
     {
         var engine = new MediaEngine(fixture.Tools, fixture.Temporary.FilePath("progress cache"));

@@ -27,9 +27,17 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     private readonly SemaphoreSlim waveformGate = new(1);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> seekUnsafe = new();
     private readonly object trimLock = new();
+    private readonly DiskCacheBudget budget = new(cacheDirectory, cacheMegabytes * 1024L * 1024L);
+
+    // Leave the dispatcher before synchronous cache hits, process startup and JSON work.
+    private static System.Runtime.CompilerServices.ConfiguredTaskAwaitable Background() =>
+        Task.CompletedTask.ConfigureAwait(SynchronizationContext.Current is null
+            ? ConfigureAwaitOptions.None : ConfigureAwaitOptions.ForceYielding);
+
 
     public async Task<MediaInfo> ProbeAsync(string path, CancellationToken cancellationToken = default)
     {
+        await Background();
         var json = await runner.CaptureAsync(tools.Ffprobe,
             ["-v", "error", "-show_format", "-show_streams", "-of", "json", path], cancellationToken);
         using var document = JsonDocument.Parse(json);
@@ -69,6 +77,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     /// <summary>Indexes decoded frames, reusing a persisted index for this exact file identity when one exists. <paramref name="progress"/> receives the number of frames read so far while a new index is being built.</summary>
     public async Task<IReadOnlyList<VideoFrame>> IndexFramesAsync(MediaAsset asset, MediaInfo info, CancellationToken cancellationToken = default, IProgress<int>? progress = null)
     {
+        await Background();
         var path = Path.Combine(cacheDirectory, CacheKey(asset.Identity + "|index-v1") + ".index.json");
         if (File.Exists(path))
         {
@@ -77,7 +86,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
                 var cached = JsonSerializer.Deserialize<VideoFrame[]>(await File.ReadAllBytesAsync(path, cancellationToken));
                 if (cached is { Length: > 0 })
                 {
-                    File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+                    Touch(path);
                     return cached;
                 }
             }
@@ -90,7 +99,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
         try
         {
             await File.WriteAllBytesAsync(temporary, JsonSerializer.SerializeToUtf8Bytes(frames), cancellationToken);
-            lock (trimLock) File.Move(temporary, path, true);
+            Publish(temporary, path);
         }
         catch (IOException) { }
         finally
@@ -103,6 +112,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
 
     public async Task<IReadOnlyList<VideoFrame>> IndexFramesAsync(string path, MediaInfo info, CancellationToken cancellationToken = default, IProgress<int>? progress = null)
     {
+        await Background();
         var frames = new List<VideoFrame>();
         var invalidTimestamp = false;
         // Reports go to the interface thread, and FFprobe can read thousands of frames a second: without this the progress
@@ -180,6 +190,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
 
     private async Task<byte[]> GetFrameAsync(MediaAsset asset, int frameIndex, int frameCount, IReadOnlyList<VideoFrame>? frames, MediaInfo? info, CancellationToken cancellationToken)
     {
+        await Background();
         if (frameCount <= 0)
             return await GetFrameAsync(asset, frameIndex, cancellationToken);
         ArgumentOutOfRangeException.ThrowIfNegative(frameIndex);
@@ -211,17 +222,13 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
                 if (!int.TryParse(name.AsSpan(6), NumberStyles.None, CultureInfo.InvariantCulture, out var index) || index < start || index > end || new FileInfo(file).Length == 0)
                     continue;
                 var target = CachePath(CacheKey(FrameIdentity(asset, index)));
-                lock (trimLock)
-                {
-                    if (File.Exists(target)) File.SetLastWriteTimeUtc(target, DateTime.UtcNow);
-                    else File.Move(file, target);
-                }
+                // Keep the requested bytes independently of concurrent eviction.
                 if (index == frameIndex)
-                    result = await File.ReadAllBytesAsync(target, cancellationToken);
+                    result = await File.ReadAllBytesAsync(file, cancellationToken);
+                Publish(file, target, CachePath(key));
             }
             if (result is null)
                 throw new IOException("No image was decoded. The file or selected frame may be unsupported.");
-            lock (trimLock) TrimCache(CachePath(key));
             return result;
         }
         finally
@@ -240,6 +247,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     /// </summary>
     private async Task<bool> TrySeekWindowAsync(MediaAsset asset, int start, int end, IReadOnlyList<VideoFrame> frames, MediaInfo info, string window, string pattern, CancellationToken cancellationToken)
     {
+        await Background();
         var seekFrame = start - SeekMargin;
         if (seekFrame <= 0 || end >= frames.Count || seekUnsafe.ContainsKey(asset.Identity))
             return false;
@@ -288,6 +296,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     /// </summary>
     public async Task<Waveform> GetWaveformAsync(MediaAsset asset, MediaInfo info, AudioTrack track, CancellationToken cancellationToken = default)
     {
+        await Background();
         if (!info.AudioTracks.Contains(track))
             throw new ArgumentException("Select an audio track from this media file.");
         var path = Path.Combine(cacheDirectory, CacheKey(asset.Identity + $"|waveform-v1|{track.StreamIndex}") + ".wave.bin");
@@ -300,7 +309,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
                 {
                     if (Waveform.FromBytes(await File.ReadAllBytesAsync(path, cancellationToken)) is { } cached)
                     {
-                        File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+                        Touch(path);
                         return cached;
                     }
                 }
@@ -317,7 +326,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
             try
             {
                 await File.WriteAllBytesAsync(temporary, waveform.ToBytes(), cancellationToken);
-                lock (trimLock) File.Move(temporary, path, true);
+                Publish(temporary, path);
             }
             catch (IOException) { }
             finally
@@ -332,12 +341,14 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
 
     public async Task<string> ExportFrameAsync(MediaAsset asset, int frameIndex, string directory, CancellationToken cancellationToken = default)
     {
+        await Background();
         var bytes = await GetFrameAsync(asset, frameIndex, cancellationToken);
         return await SaveFrameAsync(asset, frameIndex, bytes, directory, cancellationToken);
     }
 
     public static async Task<string> SaveFrameAsync(MediaAsset asset, int frameIndex, byte[] bytes, string directory, CancellationToken cancellationToken = default)
     {
+        await Background();
         using var output = OutputReservation.Create(directory, $"{Path.GetFileNameWithoutExtension(asset.Name)}_frame_{frameIndex:000000}", ".png");
         await File.WriteAllBytesAsync(output.Path, bytes, cancellationToken);
         output.Complete();
@@ -347,6 +358,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     public async Task<string> ExportFramesAsync(MediaAsset asset, FrameRange range, int frameCount, string directory,
         IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        await Background();
         cancellationToken.ThrowIfCancellationRequested();
         range.Validate(frameCount);
         if (!Path.IsPathFullyQualified(directory))
@@ -377,6 +389,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
         string directory, IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default,
         VideoTransform? transform = null, int frameWidth = 0, int frameHeight = 0)
     {
+        await Background();
         var times = range.ToTimeRange(frames, info.Duration);
         using var output = OutputReservation.Create(directory, Path.GetFileNameWithoutExtension(asset.Name) + "_trim", ".mp4");
         var arguments = new List<string>
@@ -401,6 +414,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     public async Task<string> ExportTransformedVideoAsync(MediaAsset asset, MediaInfo info, VideoTransform transform, int frameWidth, int frameHeight,
         string directory, IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        await Background();
         if (frameWidth <= 0 || frameHeight <= 0)
             throw new ArgumentException("The frame size is not known yet. Wait for the first frame to appear.");
         if (transform.IsIdentity(frameWidth, frameHeight))
@@ -428,6 +442,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     /// </summary>
     public async Task<PixelCrop?> DetectContentBoundsAsync(MediaAsset asset, MediaInfo info, int frameWidth, int frameHeight, CancellationToken cancellationToken = default)
     {
+        await Background();
         if (frameWidth <= 0 || frameHeight <= 0)
             return null;
         int left = int.MaxValue, top = int.MaxValue, right = int.MinValue, bottom = int.MinValue;
@@ -465,6 +480,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
     public async Task<string> ExportAudioAsync(MediaAsset asset, MediaInfo info, AudioTrack track, int? channel, TimeRange range,
         string directory, IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default)
     {
+        await Background();
         range.Validate(info.Duration);
         if (!info.AudioTracks.Contains(track))
             throw new ArgumentException("Select an audio track from this media file.");
@@ -494,13 +510,14 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
         {
             if (!File.Exists(path))
                 return null;
-            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            Touch(path);
             return File.ReadAllBytes(path);
         }
     }
 
     private async Task<byte[]> CachedAsync(string identity, Func<string, Task> create, CancellationToken cancellationToken, SemaphoreSlim? gate = null)
     {
+        await Background();
         var key = CacheKey(identity);
         Directory.CreateDirectory(cacheDirectory);
         var path = CachePath(key);
@@ -516,11 +533,7 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
             if (!File.Exists(temporary) || new FileInfo(temporary).Length == 0)
                 throw new IOException("No image was decoded. The file or selected frame may be unsupported.");
             var bytes = await File.ReadAllBytesAsync(temporary, cancellationToken);
-            lock (trimLock)
-            {
-                File.Move(temporary, path, true);
-                TrimCache(path);
-            }
+            Publish(temporary, path);
             return bytes;
         }
         finally
@@ -531,22 +544,21 @@ public sealed class MediaEngine(ToolPaths tools, string cacheDirectory, int cach
         }
     }
 
-    private void TrimCache(string keep)
+    private void Touch(string path)
     {
-        var files = new DirectoryInfo(cacheDirectory).EnumerateFiles()
-            .Where(file => !file.Name.Contains(".tmp", StringComparison.Ordinal)
-                && (file.Name.EndsWith(".png", StringComparison.Ordinal) || file.Name.EndsWith(".index.json", StringComparison.Ordinal) || file.Name.EndsWith(".wave.bin", StringComparison.Ordinal) || file.Name.EndsWith(".strip.bin", StringComparison.Ordinal))) // .strip.bin: left by an earlier version; still trimmed so they age out
-            .OrderBy(file => file.LastWriteTimeUtc).ToArray();
-        var size = files.Sum(file => file.Length);
-        foreach (var file in files)
+        lock (trimLock)
         {
-            if (size <= cacheMegabytes * 1024L * 1024L)
-                break;
-            if (file.FullName == keep)
-                continue;
-            try { var length = file.Length; file.Delete(); size -= length; }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            budget.Touch(path);
+        }
+    }
+
+    private void Publish(string temporary, string path, string? keep = null)
+    {
+        lock (trimLock)
+        {
+            File.Move(temporary, path, true);
+            budget.Record(path, keep ?? path);
         }
     }
 

@@ -463,7 +463,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 }
             }
             // For a video, frame 0 is decoded while the file is probed instead of after it; both are separate FFmpeg runs.
-            var firstFrame = item.Asset.Kind == MediaKind.Video && selectedEngine.TryGetCachedFrame(item.Asset, 0) is null
+            var firstFrame = item.Asset.Kind == MediaKind.Video
                 ? selectedEngine.GetFrameAsync(item.Asset, 0, cancellation.Token) : null;
             var info = await selectedEngine.ProbeAsync(item.Asset.FullPath, cancellation.Token);
             if (firstFrame is not null)
@@ -673,18 +673,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var info = mediaInfo;
             var generation = frameMemory.Generation;
             var token = prefetchCancellation.Token;
-            var ahead = PreviewImage is BitmapSource shown ? Math.Clamp(FrameMemoryCache.CapacityFor(shown) / 2, 2, 12) : 6;
+            var slots = frameMemory.PrefetchSlots(index);
+            if (slots == 0) return;
+            var behind = Math.Min(2, slots / 3);
+            var ahead = Math.Min(12, slots - behind);
             prefetchTask = Task.Run(async () =>
             {
                 try
                 {
+                    var attempted = new HashSet<int>();
+                    var previous = (-1, 0);
                     while (!token.IsCancellationRequested && generation == frameMemory.Generation)
                     {
                         int centre, direction;
                         lock (prefetchLock) { centre = prefetchIndex; direction = prefetchDirection == 0 ? 1 : prefetchDirection; }
+                        if (previous != (centre, direction))
+                        {
+                            attempted.Clear();
+                            previous = (centre, direction);
+                        }
                         var target = Enumerable.Range(1, ahead).Select(step => centre + direction * step)
-                            .Concat(Enumerable.Range(1, 2).Select(step => centre - direction * step))
-                            .Where(candidate => candidate >= 0 && candidate < list.Count)
+                            .Concat(Enumerable.Range(1, behind).Select(step => centre - direction * step))
+                            .Where(candidate => candidate >= 0 && candidate < list.Count && attempted.Add(candidate))
                             .Cast<int?>().FirstOrDefault(candidate => !frameMemory.Contains(candidate!.Value));
                         if (target is not { } next) return;
                         var bytes = await selectedEngine.GetFrameAsync(asset, next, list, info, token);
